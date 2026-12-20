@@ -886,6 +886,11 @@ int needs_address(int mode, char* next)
 	return match("=", next) || is_compound_assignment(next);
 }
 
+void load_object(struct type* type)
+{
+	emit_out(load_value(type->size, type->is_signed));
+}
+
 void primary_expr_variable(int mode)
 {
 	char* s = global_token->s;
@@ -919,19 +924,18 @@ void primary_expr_variable(int mode)
 		return;
 	}
 
-	struct token_list* type = load_address_of_variable_into_register(REGISTER_ZERO, s);
-	int options = type->options;
+	struct token_list* variable = load_address_of_variable_into_register(REGISTER_ZERO, s);
+	int options = variable->options;
 	if(options & TLO_FUNCTION) return;
 	if(needs_address(mode, global_token->s)) return;
-	if(options & TLO_LOCAL_ARRAY)
+	if(options & TLO_ARRAY)
 	{
+		/* A local array is inline. A global or static array has a pointer
+		 * slot before its storage. Both decay to a pointer to the element. */
 		current_target = current_target->indirect;
-		return;
+		if(options & TLO_LOCAL) return;
 	}
-
-	int size = register_size;
-	if(options == TLO_LOCAL || options == TLO_ARGUMENT) size = current_target->size;
-	emit_out(load_value(size, current_target->is_signed));
+	load_object(current_target);
 }
 
 void primary_expr(int mode);
@@ -956,11 +960,6 @@ struct type* promote_type(struct type* a, struct type* b)
 	}
 	require(NULL != i, "impossible case 3 in promote_type\n");
 	return i;
-}
-
-void load_object(struct type* type)
-{
-	emit_out(load_value(type->size, type->is_signed));
 }
 
 /* Postfix already has the address in R0. Prefix must parse its operand first.
@@ -2183,7 +2182,7 @@ void collect_local(void)
 		{
 			maybe_bootstrap_error("array on the stack");
 
-			a->options = a->options | TLO_LOCAL_ARRAY;
+			a->options = a->options | TLO_ARRAY;
 
 			require_extra_token();
 
@@ -3458,6 +3457,8 @@ int global_static_array(struct type* type_size, char* name)
 
 void declare_global_variable(struct type* type_size, struct token_list* variable)
 {
+	/* An incomplete array has no length yet but still needs to decay. */
+	if(match("[", global_token->s)) variable->options = variable->options | TLO_ARRAY;
 	variable->array_modifier = global_static_array(type_size, variable->s);
 }
 
