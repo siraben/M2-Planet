@@ -1085,47 +1085,20 @@ void arithmetic_recursion(FUNCTION f, char* s1, char* s2, char* name, FUNCTION i
  *         postfix-expr . member
  */
 struct type* lookup_member(struct type* parent, char* name);
-void postfix_expr_arrow(int mode)
+void postfix_member(int mode)
 {
-	emit_out("# looking up offset\n");
+	/* For both . and -> the base address is already in register zero. */
+	if(match(".", global_token->s)) maybe_bootstrap_error("Member access using .");
+	require_extra_token();
+	struct type* member = lookup_member(current_target, global_token->s);
+	current_target = member->type;
 	require_extra_token();
 
-	struct type* i = lookup_member(current_target, global_token->s);
-	current_target = i->type;
-	require_extra_token();
-
-	if(0 != i->offset)
-	{
-		emit_add_immediate(REGISTER_ZERO, i->offset, "-> offset calculation");
-	}
-
+	if(member->offset != 0) emit_add_immediate(REGISTER_ZERO, member->offset, "member offset");
 	if(needs_address(mode, global_token->s)) return;
 	if(match("[", global_token->s) && !type_is_pointer(current_target)) return;
-	/* We don't yet support assigning structs to structs */
-	if(register_size >= i->size)
-	{
-		emit_out(load_value(i->size, i->is_signed));
-	}
-}
-
-void postfix_expr_dot(int mode)
-{
-	maybe_bootstrap_error("Member access using .");
-	emit_out("# looking up offset\n");
-	require_extra_token();
-
-	struct type* i = lookup_member(current_target, global_token->s);
-	current_target = i->type;
-	require_extra_token();
-
-	if(0 != i->offset)
-	{
-		emit_add_immediate(REGISTER_ZERO, i->offset, ". offset calculation");
-	}
-	if(needs_address(mode, global_token->s)) return;
-	if(match("[", global_token->s) && !type_is_pointer(current_target)) return;
-
-	emit_out(load_value(current_target->size, current_target->is_signed));
+	/* The member record describes layout, not the scalar's signedness. */
+	if(member->size <= register_size) load_object(current_target);
 }
 
 void postfix_expr_array(int mode)
@@ -1263,45 +1236,27 @@ int unary_expr_sizeof(void)
 	return size;
 }
 
-void postfix_expr_stub(int mode)
+void postfix_suffixes(int mode)
 {
-	require(NULL != global_token, "Unexpected EOF, improperly terminated primary expression\n");
-	if(match("[", global_token->s))
+	char* op;
+	while(TRUE)
 	{
-		postfix_expr_array(mode);
-		postfix_expr_stub(mode);
-	}
-
-	if(match("->", global_token->s))
-	{
-		postfix_expr_arrow(mode);
-		postfix_expr_stub(mode);
-	}
-
-	if(match(".", global_token->s))
-	{
-		postfix_expr_dot(mode);
-		postfix_expr_stub(mode);
-	}
-
-	if(match("++", global_token->s) || match("--", global_token->s))
-	{
-		inc_or_dec(TRUE);
-		postfix_expr_stub(mode);
-	}
-
-	if(global_token->s[0] == '(')
-	{
-		if((current_target == current_target->type) && (current_target->options & TO_FUNCTION_POINTER))
+		require(NULL != global_token, "Unexpected EOF, improperly terminated primary expression\n");
+		op = global_token->s;
+		if(match("[", op)) postfix_expr_array(mode);
+		else if(match("->", op) || match(".", op)) postfix_member(mode);
+		else if(match("++", op) || match("--", op)) inc_or_dec(TRUE);
+		else if(match("(", op))
 		{
+			if(!type_is_function_pointer(current_target))
+			{
+				line_error();
+				fputs("Attempted to use operator ( on non-function pointer", stderr);
+				exit(EXIT_FAILURE);
+			}
 			function_call(NULL, TRUE);
 		}
-		else
-		{
-			line_error();
-			fputs("Attempted to use operator ( on non-function pointer", stderr);
-			exit(EXIT_FAILURE);
-		}
+		else return;
 	}
 }
 
@@ -1325,7 +1280,7 @@ void postfix_operand(int mode)
 	int base_mode = mode;
 	if(stars > 0) base_mode = OPERAND_VALUE;
 	primary_expr(base_mode);
-	postfix_expr_stub(base_mode);
+	postfix_suffixes(base_mode);
 
 	while(stars > 0)
 	{
