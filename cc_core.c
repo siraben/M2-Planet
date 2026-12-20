@@ -958,57 +958,44 @@ struct type* promote_type(struct type* a, struct type* b)
 	return i;
 }
 
-void load_update_operand(char* note)
+void load_object(struct type* type)
 {
-	if(current_target->size == register_size) emit_dereference(REGISTER_ZERO, note);
-	else emit_out(load_value(current_target->size, current_target->is_signed));
+	emit_out(load_value(type->size, type->is_signed));
 }
 
-void prefix_expr_inc_or_dec(void)
+/* Postfix already has the address in R0. Prefix must parse its operand first.
+ * Both forms update the same cell; only the result to preserve differs. */
+void inc_or_dec(int postfix)
 {
-	int is_subtract = global_token->s[0] == '-';
-	maybe_bootstrap_error("prefix operators --/++");
-
-	emit_out("# prefix inc/dec\n");
-
-	emit_push(REGISTER_ZERO, "Previous value");
+	int subtract = global_token->s[0] == '-';
+	if(!postfix) maybe_bootstrap_error("prefix operators --/++");
 	require_extra_token();
-	postfix_operand(OPERAND_ADDRESS);
-	emit_pop(REGISTER_ONE, "Restore previous value");
-
-	emit_push(REGISTER_ONE, "Previous value");
-	emit_push(REGISTER_ZERO, "Address of variable");
-	load_update_operand("Deref to get value");
-
-	int value = 1;
-	if(type_is_pointer(current_target))
-	{
-		value = current_target->type->size;
-	}
-
-	if(is_subtract)
-	{
-		emit_sub_immediate(REGISTER_ZERO, value, "Sub prefix from deref value");
-	}
+	if(postfix) emit_push(REGISTER_ONE, "Previous value");
 	else
 	{
-		emit_add_immediate(REGISTER_ZERO, value, "Add prefix to deref value");
+		emit_push(REGISTER_ZERO, "Previous value");
+		postfix_operand(OPERAND_ADDRESS);
 	}
 
+	emit_push(REGISTER_ZERO, "Address of variable");
+	load_object(current_target);
 	emit_pop(REGISTER_ONE, "Address of variable");
+	if(postfix) emit_push(REGISTER_ZERO, "Value before postfix operator");
 
-	/* Store REGISTER_ZERO in REGISTER_ONE deref */
+	int step = 1;
+	if(type_is_pointer(current_target)) step = current_target->type->size;
+	if(subtract) emit_sub_immediate(REGISTER_ZERO, step, "Decrement");
+	else emit_add_immediate(REGISTER_ZERO, step, "Increment");
 	emit_out(store_value(current_target->size));
-	if(current_target->size < register_size)
+
+	if(postfix) emit_pop(REGISTER_ZERO, "Value before postfix operator");
+	else if(current_target->size < register_size)
 	{
-		/* A prefix expression returns the value converted to the cell's type. */
+		/* Return the value after conversion to the cell's type. */
 		emit_move(REGISTER_ZERO, REGISTER_ONE, "Address of variable");
-		emit_out(load_value(current_target->size, current_target->is_signed));
+		load_object(current_target);
 	}
-
 	emit_pop(REGISTER_ONE, "Previous value");
-
-	emit_out("# prefix inc/dec end\n");
 }
 
 void common_recursion(FUNCTION f)
@@ -1121,48 +1108,6 @@ void postfix_expr_arrow(int mode)
 	}
 }
 
-void postfix_expr_inc_or_dec(void)
-{
-	int is_subtract = global_token->s[0] == '-';
-	require_extra_token();
-
-	emit_out("# postfix inc/dec\n");
-	emit_push(REGISTER_ONE, "Old register one value");
-
-	emit_push(REGISTER_ZERO, "Address of variable");
-	load_update_operand("Get value");
-
-	/* We need the address to be at the top of the stack and the value to be below it */
-	emit_pop(REGISTER_ONE, "Address of variable");
-	emit_push(REGISTER_ZERO, "Value before postfix operator");
-	emit_push(REGISTER_ONE, "Address of variable");
-
-	int value = 1;
-	if(type_is_pointer(current_target))
-	{
-		value = current_target->type->size;
-	}
-
-	if(is_subtract)
-	{
-		emit_sub_immediate(REGISTER_ZERO, value, "Subtract offset");
-	}
-	else
-	{
-		emit_add_immediate(REGISTER_ZERO, value, "Add offset");
-	}
-
-	emit_pop(REGISTER_ONE, "Address of variable");
-
-	/* Store REGISTER_ZERO in REGISTER_ONE deref */
-	emit_out(store_value(current_target->size));
-
-	emit_pop(REGISTER_ZERO, "Value before postfix operator");
-	emit_pop(REGISTER_ONE, "Previous value");
-
-	emit_out("# postfix inc/dec end\n");
-}
-
 void postfix_expr_dot(int mode)
 {
 	maybe_bootstrap_error("Member access using .");
@@ -1222,7 +1167,7 @@ void postfix_expr_array(int mode)
 	current_target = indexed_type;
 	if(!needs_address(mode, global_token->s))
 	{
-		emit_out(load_value(indexed_type->size, indexed_type->is_signed));
+		load_object(indexed_type);
 	}
 }
 
@@ -1341,7 +1286,7 @@ void postfix_expr_stub(int mode)
 
 	if(match("++", global_token->s) || match("--", global_token->s))
 	{
-		postfix_expr_inc_or_dec();
+		inc_or_dec(TRUE);
 		postfix_expr_stub(mode);
 	}
 
@@ -1389,7 +1334,7 @@ void postfix_operand(int mode)
 		current_target = current_target->type;
 		stars = stars - 1;
 		if(0 == stars && needs_address(mode, global_token->s)) return;
-		emit_out(load_value(current_target->size, current_target->is_signed));
+		load_object(current_target);
 	}
 }
 
@@ -1858,7 +1803,7 @@ void primary_expr(int mode)
 	}
 	else if(match("--", global_token->s) || match("++", global_token->s))
 	{
-		prefix_expr_inc_or_dec();
+		inc_or_dec(FALSE);
 	}
 	else if(global_token->s[0] == '(')
 	{
